@@ -1,5 +1,6 @@
 import json
 import logging
+import random
 import re
 from typing import Any, Dict, List, Optional
 
@@ -23,6 +24,19 @@ LANGUAGE_PROMPTS = {
     "hy": "գրական հայերեն լեզվով (in natural Armenian, using Armenian script)",
 }
 
+TOPIC_ANGLES = [
+    "core language semantics and subtle edge cases",
+    "memory model, references, or garbage collection / resource management",
+    "data structures, time/space complexity, and collection trade-offs",
+    "concurrency, asynchronous execution, or thread safety",
+    "error handling, exceptions, and defensive coding",
+    "debugging a realistic production bug or tricky code behavior",
+    "API design, OOP/functional abstractions, and clean architecture",
+    "performance optimization, caching, or I/O bottlenecks",
+    "testing, mocking, and edge-case verification",
+    "standard library internals and ecosystem best practices",
+]
+
 
 class LLMService:
     """Async client for OpenAI-compatible chat completion APIs with safe JSON parsing."""
@@ -32,29 +46,45 @@ class LLMService:
         language: str,
         level: str,
         ui_language: str = "ru",
+        avoid_questions: Optional[List[str]] = None,
     ) -> List[str]:
         if not settings.has_llm_key:
             logger.warning("LLM_API_KEY is not configured; using fallback questions.")
             return get_fallback_questions(language, level, ui_language)
 
         target_lang_instruction = LANGUAGE_PROMPTS.get(ui_language, LANGUAGE_PROMPTS["ru"])
+        chosen_angles = random.sample(TOPIC_ANGLES, 5)
+        angles_block = "\n".join(f"{i}. {angle}" for i, angle in enumerate(chosen_angles, start=1))
+
+        avoid_block = ""
+        if avoid_questions:
+            listed = "\n".join(f"- {q}" for q in avoid_questions)
+            avoid_block = (
+                "\nDo NOT repeat or closely paraphrase any of these recently asked questions:\n"
+                f"{listed}\n"
+            )
+
         system_prompt = (
-            "You are a strict, experienced technical interviewer. "
-            "Always respond with a strictly valid JSON object without markdown or extra prose."
+            "You are a strict, experienced technical interviewer who always asks fresh, "
+            "practical, non-repetitive questions. Always respond with a strictly valid JSON "
+            "object without markdown or extra prose."
         )
         user_prompt = (
             f"Generate exactly 5 distinct technical interview questions.\n"
             f"Programming language: {language}\n"
             f"Candidate level: {level}\n"
             f"Output language for all questions: {target_lang_instruction}\n\n"
+            f"Assign each of the 5 questions to one of these focus areas:\n{angles_block}\n"
+            f"{avoid_block}\n"
             "Requirements:\n"
             "- Questions must match a real technical interview at this level.\n"
+            "- Avoid overused cliché textbook questions when fresher phrasing or scenarios fit.\n"
             f"- Write every question clearly and concisely {target_lang_instruction}.\n"
             '- Return JSON strictly in this format: {"questions": ["Q1", "Q2", "Q3", "Q4", "Q5"]}'
         )
 
         try:
-            payload = await self._call_chat_json(system_prompt, user_prompt, temperature=0.7)
+            payload = await self._call_chat_json(system_prompt, user_prompt, temperature=0.9)
             raw_questions = payload.get("questions")
             validated = self._validate_questions(raw_questions)
             if validated:

@@ -114,10 +114,17 @@ async def start_interview(payload: StartInterviewRequest) -> StartInterviewRespo
         payload.uiLanguage,
     )
 
+    recent_questions = session_store.get_recent_questions(
+        language=payload.language,
+        level=payload.level,
+        ui_language=payload.uiLanguage,
+    )
+
     questions = await llm_service.generate_questions(
         language=payload.language,
         level=payload.level,
         ui_language=payload.uiLanguage,
+        avoid_questions=recent_questions,
     )
 
     session_store.save(
