@@ -17,27 +17,40 @@ logger = logging.getLogger("interview_server.llm")
 
 CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE | re.MULTILINE)
 
+LANGUAGE_PROMPTS = {
+    "ru": "на русском языке",
+    "en": "in natural, clear English",
+    "hy": "գրական հայերեն լեզվով (in natural Armenian, using Armenian script)",
+}
+
 
 class LLMService:
     """Async client for OpenAI-compatible chat completion APIs with safe JSON parsing."""
 
-    async def generate_questions(self, language: str, level: str) -> List[str]:
+    async def generate_questions(
+        self,
+        language: str,
+        level: str,
+        ui_language: str = "ru",
+    ) -> List[str]:
         if not settings.has_llm_key:
             logger.warning("LLM_API_KEY is not configured; using fallback questions.")
-            return get_fallback_questions(language, level)
+            return get_fallback_questions(language, level, ui_language)
 
+        target_lang_instruction = LANGUAGE_PROMPTS.get(ui_language, LANGUAGE_PROMPTS["ru"])
         system_prompt = (
-            "Ты строгий, опытный технический интервьюер. "
-            "Отвечай строго валидным JSON-объектом без пояснений и markdown."
+            "You are a strict, experienced technical interviewer. "
+            "Always respond with a strictly valid JSON object without markdown or extra prose."
         )
         user_prompt = (
-            f"Сгенерируй ровно 5 разных технических вопросов для собеседования.\n"
-            f"Язык программирования: {language}\n"
-            f"Уровень кандидата: {level}\n\n"
-            "Требования:\n"
-            "- Вопросы должны соответствовать реальному техническому интервью этого уровня.\n"
-            "- Формулируй вопросы чётко и лаконично на русском языке.\n"
-            '- Верни JSON строго вида: {"questions": ["Вопрос 1", "Вопрос 2", "Вопрос 3", "Вопрос 4", "Вопрос 5"]}'
+            f"Generate exactly 5 distinct technical interview questions.\n"
+            f"Programming language: {language}\n"
+            f"Candidate level: {level}\n"
+            f"Output language for all questions: {target_lang_instruction}\n\n"
+            "Requirements:\n"
+            "- Questions must match a real technical interview at this level.\n"
+            f"- Write every question clearly and concisely {target_lang_instruction}.\n"
+            '- Return JSON strictly in this format: {"questions": ["Q1", "Q2", "Q3", "Q4", "Q5"]}'
         )
 
         try:
@@ -50,49 +63,53 @@ class LLMService:
         except Exception as exc:
             logger.exception("Failed to generate questions via LLM: %s", exc)
 
-        return get_fallback_questions(language, level)
+        return get_fallback_questions(language, level, ui_language)
 
     async def evaluate_interview(
         self,
         language: str,
         level: str,
         answers: List[AnswerItem],
+        ui_language: str = "ru",
     ) -> FinishInterviewResponse:
         if not settings.has_llm_key:
             logger.warning("LLM_API_KEY is not configured; using fallback evaluation.")
-            return build_fallback_evaluation(language, level, answers)
+            return build_fallback_evaluation(language, level, answers, ui_language)
 
         formatted_pairs = []
         for idx, item in enumerate(answers, start=1):
             answer_text = item.answer.strip()
             status = (
-                "ПРОПУЩЕН / ВРЕМЯ ВЫШЛО"
+                "MISSED / TIME EXPIRED"
                 if is_missing_or_timeout(answer_text)
-                else "ОТВЕТ ДАН"
+                else "ANSWERED"
             )
-            shown_answer = answer_text if answer_text else "[пусто]"
+            shown_answer = answer_text if answer_text else "[empty]"
             formatted_pairs.append(
-                f"Вопрос {idx}: {item.question}\n"
-                f"Статус: {status}\n"
-                f"Ответ кандидата: {shown_answer}"
+                f"Question {idx}: {item.question}\n"
+                f"Status: {status}\n"
+                f"Candidate answer: {shown_answer}"
             )
 
         qa_block = "\n\n".join(formatted_pairs)
+        target_lang_instruction = LANGUAGE_PROMPTS.get(ui_language, LANGUAGE_PROMPTS["ru"])
+
         system_prompt = (
-            "Ты строгий, но конструктивный технический интервьюер и ментор. "
-            "Отвечай строго валидным JSON-объектом без markdown и лишнего текста."
+            "You are a strict yet constructive technical interviewer and mentor. "
+            "Always respond with a strictly valid JSON object without markdown or extra prose."
         )
         user_prompt = (
-            f"Оцени прохождение технического собеседования.\n"
-            f"Язык программирования: {language}\n"
-            f"Уровень кандидата: {level}\n\n"
-            f"Ответы кандидата:\n{qa_block}\n\n"
-            "Правила оценки:\n"
-            "- Если ответ пустой, оборванный или помечен как истёкшее время — ставь за него 0 баллов и отметь это.\n"
-            "- Учитывай техническую точность, глубину и ясность формулировок.\n"
-            "- Напиши развёрнутый feedback на русском языке: сильные стороны, ошибки/неточности, "
-            "что стоит повторить и какие вопросы были пропущены или неполны из-за таймера.\n"
-            '- Верни JSON строго вида: {"score": 0..100, "feedback": "подробный текст на русском"}'
+            f"Evaluate the completed technical interview.\n"
+            f"Programming language: {language}\n"
+            f"Candidate level: {level}\n"
+            f"Output language for feedback: {target_lang_instruction}\n\n"
+            f"Candidate responses:\n{qa_block}\n\n"
+            "Evaluation rules:\n"
+            "- If an answer is empty, cut off, or marked as MISSED / TIME EXPIRED, score that question as 0 and mention it.\n"
+            "- Assess technical accuracy, depth, and clarity.\n"
+            f"- Write detailed feedback strictly {target_lang_instruction}: strengths, mistakes/inaccuracies, "
+            "topics to review, and which answers were missed or incomplete due to the timer.\n"
+            '- Return JSON strictly in this format: {"score": 0..100, "feedback": "detailed feedback text"}'
         )
 
         try:
@@ -104,7 +121,7 @@ class LLMService:
         except Exception as exc:
             logger.exception("Failed to evaluate answers via LLM: %s", exc)
 
-        return build_fallback_evaluation(language, level, answers)
+        return build_fallback_evaluation(language, level, answers, ui_language)
 
     async def _call_chat_json(
         self,
@@ -134,6 +151,12 @@ class LLMService:
                 body.pop("response_format", None)
                 response = await client.post(url, headers=headers, json=body)
 
+            if response.status_code >= 400:
+                logger.error(
+                    "LLM HTTP %d error body: %s",
+                    response.status_code,
+                    response.text[:1000],
+                )
             response.raise_for_status()
             data = response.json()
 

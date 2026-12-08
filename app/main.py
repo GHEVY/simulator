@@ -27,7 +27,7 @@ logger = logging.getLogger("interview_server")
 
 app = FastAPI(
     title="Interview Simulator API",
-    version="1.0.0",
+    version="1.1.0",
     description="REST API backend for the Interview Simulator Android application.",
 )
 
@@ -86,6 +86,14 @@ async def validation_exception_handler(
     )
 
 
+@app.get("/")
+async def root():
+    return {
+        "status": "ok",
+        "service": "Interview Simulator API",
+    }
+
+
 @app.get("/health")
 async def health_check():
     return {
@@ -99,13 +107,18 @@ async def health_check():
 async def start_interview(payload: StartInterviewRequest) -> StartInterviewResponse:
     session_id = str(uuid.uuid4())
     logger.info(
-        "Starting interview session=%s language=%s level=%s",
+        "Starting interview session=%s language=%s level=%s uiLanguage=%s",
         session_id,
         payload.language,
         payload.level,
+        payload.uiLanguage,
     )
 
-    questions = await llm_service.generate_questions(payload.language, payload.level)
+    questions = await llm_service.generate_questions(
+        language=payload.language,
+        level=payload.level,
+        ui_language=payload.uiLanguage,
+    )
 
     session_store.save(
         SessionData(
@@ -113,6 +126,7 @@ async def start_interview(payload: StartInterviewRequest) -> StartInterviewRespo
             language=payload.language,
             level=payload.level,
             questions=questions,
+            ui_language=payload.uiLanguage,
         )
     )
 
@@ -124,11 +138,13 @@ async def finish_interview(payload: FinishInterviewRequest) -> FinishInterviewRe
     session = session_store.get(payload.sessionId)
     language = session.language if session else "Software Engineering"
     level = session.level if session else "Junior"
+    ui_language = payload.uiLanguage or (session.ui_language if session else "ru")
 
     logger.info(
-        "Finishing interview session=%s found_in_memory=%s answers_count=%d",
+        "Finishing interview session=%s found_in_memory=%s uiLanguage=%s answers_count=%d",
         payload.sessionId,
         session is not None,
+        ui_language,
         len(payload.answers),
     )
 
@@ -136,6 +152,7 @@ async def finish_interview(payload: FinishInterviewRequest) -> FinishInterviewRe
         language=language,
         level=level,
         answers=payload.answers,
+        ui_language=ui_language,
     )
 
 
