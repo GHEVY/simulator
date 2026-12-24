@@ -1,3 +1,4 @@
+import logging
 import os
 from typing import List, Literal, Optional
 
@@ -8,6 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 load_dotenv()
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("armenian-chat-server")
 
 PORT = int(os.getenv("PORT", "3000"))
 LLM_API_URL = os.getenv("LLM_API_URL", "https://api.openai.com/v1/chat/completions")
@@ -33,11 +37,12 @@ SYSTEM_PROMPTS = {
 
 app = FastAPI(title="Armenian Chat Server")
 
-origins = ["*"] if CORS_ORIGIN == "*" else [o.strip() for o in CORS_ORIGIN.split(",") if o.strip()]
+is_wildcard_cors = CORS_ORIGIN.strip() == "*"
+origins = ["*"] if is_wildcard_cors else [o.strip() for o in CORS_ORIGIN.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
-    allow_credentials=True,
+    allow_credentials=not is_wildcard_cors,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -87,7 +92,8 @@ async def chat(req: ChatRequest):
     messages.append({"role": "user", "content": message})
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        timeout = httpx.Timeout(60.0, connect=10.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(
                 LLM_API_URL,
                 headers={
@@ -102,10 +108,15 @@ async def chat(req: ChatRequest):
                 },
             )
     except httpx.HTTPError as exc:
+        logger.error("Upstream LLM HTTP error: %s", exc)
         raise HTTPException(status_code=502, detail=f"Upstream LLM request failed: {exc}") from exc
 
     if resp.status_code >= 400:
-        raise HTTPException(status_code=502, detail="Upstream LLM request failed")
+        logger.error("Upstream LLM API error %s: %s", resp.status_code, resp.text)
+        raise HTTPException(
+            status_code=502,
+            detail=f"Upstream LLM request failed with status {resp.status_code}",
+        )
 
     data = resp.json()
     choices = data.get("choices") or []
